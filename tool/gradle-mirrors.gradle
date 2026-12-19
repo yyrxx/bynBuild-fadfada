@@ -1,0 +1,63 @@
+// Gradle init script: Maven mirrors for CI.
+//
+// The build failed with:
+//   "Gradle threw an error while downloading artifacts from the network"
+// for com.squareup:javawriter:2.1.1 (pulled in by the Android Gradle Plugin).
+// On GitHub runners the connection to repo.maven.apache.org or dl.google.com
+// can reset mid-download, and Gradle aborts the whole build instead of falling
+// back to another repository.
+//
+// This script is installed as ~/.gradle/init.gradle by the workflow, so every
+// Gradle invocation (including the ones the Flutter tool spawns) picks it up.
+// It adds public mirrors *before* the official repositories, keeping the
+// official ones as a fallback.
+//
+// Can also be applied explicitly:
+//   ./gradlew --init-script tool/gradle-mirrors.gradle <task>
+
+def scripts = [
+        'https://maven.aliyun.com/repository/google',
+        'https://maven.aliyun.com/repository/public',
+        'https://maven.aliyun.com/repository/gradle-plugin',
+        'https://repo.huaweicloud.com/repository/maven/',
+]
+
+gradle.settingsEvaluated { settings ->
+    settings.pluginManagement.repositories {
+        scripts.each { u -> maven { setUrl(u) } }
+        gradlePluginPortal()
+        mavenCentral()
+        google()
+    }
+    try {
+        settings.dependencyResolutionManagement.repositories {
+            scripts.each { u -> maven { setUrl(u) } }
+            google()
+            mavenCentral()
+        }
+    } catch (Exception ignored) {
+        // Older Gradle / repositoriesMode=FAIL_ON_PROJECT_REPOS: ignore.
+    }
+}
+
+gradle.beforeProject { project ->
+    project.buildscript.repositories {
+        scripts.each { u -> maven { setUrl(u) } }
+        google()
+        mavenCentral()
+    }
+    project.repositories {
+        scripts.each { u -> maven { setUrl(u) } }
+        google()
+        mavenCentral()
+    }
+}
+
+gradle.buildFinished { result ->
+    if (result.failure == null) return
+    def msg = result.failure.message ?: ''
+    if (msg.toLowerCase().contains('network') || msg.contains('Could not download')) {
+        logger.lifecycle('[fadfada] Artifact download failed even with mirrors. ' +
+                'The workflow retries the build up to 3 times.')
+    }
+}

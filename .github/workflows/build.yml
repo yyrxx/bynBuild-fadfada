@@ -1,0 +1,104 @@
+name: Build Fadfada APK
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+  SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+
+jobs:
+  apk:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - name: Warn if secrets are missing
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::warning::SUPABASE_URL / SUPABASE_ANON_KEY missing — the APK will open the setup screen."
+          fi
+
+      - name: Install Gradle mirrors (init script)
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cp tool/gradle-mirrors.gradle "$HOME/.gradle/init.gradle"
+          echo "init.gradle installed:"
+          sed -n '1,5p' "$HOME/.gradle/init.gradle"
+
+      - name: Generate Android platform files
+        run: flutter create --platforms=android --org com.fadfada --project-name fadfada .
+
+      - name: Patch Android manifest & gradle
+        run: python3 tool/patch_android.py
+
+      - name: Install dependencies
+        run: |
+          for i in 1 2 3; do
+            flutter pub get && exit 0
+            echo "pub get attempt $i failed, retrying..."
+            sleep 10
+          done
+          echo "flutter pub get failed after 3 attempts" >&2
+          exit 1
+
+      - name: Analyze (non blocking)
+        continue-on-error: true
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          for i in 1 2 3; do
+            echo "::group::Build attempt $i"
+            if flutter build apk --release \
+                --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+                --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"; then
+              echo "::endgroup::"
+              echo "BUILD_OK on attempt $i"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Attempt $i failed — dropping the partial javawriter entry and retrying"
+            rm -rf "$HOME"/.gradle/caches/modules-2/files-2.1/com.squareup/javawriter || true
+            rm -rf "$HOME"/.gradle/caches/modules-2/files-2.1/com.squareup.duktape || true
+            sleep 15
+          done
+          echo "Gradle build failed after 3 attempts" >&2
+          exit 1
+
+      - name: Rename artifact
+        run: |
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-release.apk out/fadfada-release.apk
+          ls -lh out/fadfada-release.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fadfada-apk
+          path: out/fadfada-release.apk
+          if-no-files-found: error
+          retention-days: 30
