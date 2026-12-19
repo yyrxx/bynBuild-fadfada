@@ -371,4 +371,4 @@ grant select on public.feed, public.comments_feed, public.profiles, public.notif
 grant update (nickname, show_nick, notify) on public.profiles to authenticated;
 grant execute on all functions in schema public to authenticated;
 
-notify pgrst, 'reload schema';
+notify pgrst, 'reload schema'; 
